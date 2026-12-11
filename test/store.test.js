@@ -181,6 +181,14 @@ function makeClient(db, uid, role) {
   assert.strictEqual(admin.view.admin.ranking[0].rank, 1);
   assert.strictEqual(admin.view.admin.players.length, 7);
 
+  // ---------- 問題の抽選: 1ゲーム perGame 問、全リセット後は前の回と重ならない
+  const pool = admin.S.questions.pool, per = admin.view.admin.pool.perGame;
+  const game1 = admin.view.admin.questions.map(q => q.text);
+  assert.strictEqual(game1.length, per);
+  assert.strictEqual(new Set(game1).size, per);
+  assert.ok(game1.every(t => pool.some(q => q.text === t)));
+  assert.strictEqual(screen.view.public.totalQuestions, per);
+
   // ---------- kick / reset
   await A('kick', { pid: 'p5' });
   assert.strictEqual(admin.view.admin.players.length, 6);
@@ -189,5 +197,16 @@ function makeClient(db, uid, role) {
   assert.strictEqual(admin.view.admin.adminKeySet, true);   // キーは残る
   assert.strictEqual(screen.view.public.stage, 'practice');
   assert.strictEqual(P[0].view.me, null);                   // 参加画面に戻る
+  assert.strictEqual(admin.view.admin.questions.length, 0);   // 次のゲームはまだ抽選前
+  await A('start_practice');
+  const game2 = admin.view.admin.questions.map(q => q.text);
+  assert.strictEqual(game2.length, per);
+  assert.ok(game2.every(t => !game1.includes(t)), '2回目は1回目と違う問題');
+  // 山が尽きるまで回しても、毎回 perGame 問そろう
+  for (let g = 0; g < Math.ceil(pool.length / per) + 1; g++) {
+    await A('reset'); await A('to_main');
+    assert.strictEqual(admin.view.admin.questions.length, per);
+  }
+  console.log('draw OK');
   console.log('ALL TESTS PASSED');
 })().catch(e => { console.error('FAILED:', e); process.exit(1); });

@@ -96,6 +96,7 @@
           <button class="btn sub" id="reopenBtn">回答受付をやり直す（締切取消）</button>
           <button class="btn danger" id="resetBtn">全リセット（参加者・得点を消去）</button>
         </div>
+        <p class="hint" id="poolInfo" style="margin-top:8px"></p>
       </details>
     </div>
     <div class="card links">
@@ -244,9 +245,13 @@
 
     // ジャンプ
     const sel = $('jump');
-    if (sel.options.length !== ad.questions.length + 1) {
+    const sig = ad.questions.map(q => q.text).join('\n');
+    if (sel.dataset.sig !== sig) {
+      sel.dataset.sig = sig;
       sel.innerHTML = `<option value="-1">本番参加受付（第1問の前）</option>` + ad.questions.map(q => `<option value="${q.index}">第${q.index+1}問 ${esc(q.text)}</option>`).join('');
     }
+    $('poolInfo').textContent = `問題は全${ad.pool.size}問から毎回${ad.pool.perGame}問をランダムに出します（出題済み ${ad.pool.used}問は次から避けます）。` +
+      (ad.questions.length ? '' : '今回の問題は、練習問題の受付開始か本番へ進んだときに決まります。') + '全リセットすると、次のゲームは新しく選び直します。';
   }
 
   $('jumpBtn').onclick = () => { const i = Number($('jump').value); if (confirm(`${i<0?'本番参加受付':'第'+(i+1)+'問'} に移動しますか？`)) act('goto', { qIndex: i }); };

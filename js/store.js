@@ -7,7 +7,9 @@ window.Store = (function () {
   const LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  const Q = { practice: window.QUESTIONS.practice, main: window.QUESTIONS.questions };
+  const POOL = window.QUESTIONS.pool;
+  const PER_GAME = Math.min(window.QUESTIONS.perGame || 10, POOL.length);
+  const Q = { practice: window.QUESTIONS.practice, pool: POOL };
   const ROOM = window.ROOM || 'game';
   const cfg = window.FIREBASE_CONFIG || {};
   const configured = cfg.apiKey && !/PASTE_/.test(cfg.apiKey) && !/PASTE_/.test(cfg.databaseURL || '');
@@ -36,12 +38,15 @@ window.Store = (function () {
   const players = () => data.players || {};
   const answers = () => data.answers || {};
   const results = () => data.results || {};
+  // 今回のゲームで出す問題（state.order に入れた pool の番号の順）。抽選前は空
+  const mainQs = () => (st().order || []).map(i => POOL[i]).filter(Boolean);
   const isPractice = () => st().stage === 'practice';
   const qKey = () => isPractice() ? 'p' : String(st().qIndex);
   function currentQuestion() {
     const s = st();
     if (s.stage === 'practice') return Q.practice;
-    if (s.qIndex >= 0 && s.qIndex < Q.main.length) return Q.main[s.qIndex];
+    const m = mainQs();
+    if (s.qIndex >= 0 && s.qIndex < m.length) return m[s.qIndex];
     return null;
   }
   const eligible = p => isPractice() ? true : !!p.entered;
@@ -117,7 +122,7 @@ window.Store = (function () {
     const elig = pl.filter(eligible);
     const ans = answers()[qKey()] || {};
     const v = {
-      stage: s.stage, phase: s.phase, qIndex: s.qIndex, totalQuestions: Q.main.length,
+      stage: s.stage, phase: s.phase, qIndex: s.qIndex, totalQuestions: mainQs().length || PER_GAME,
       question: q ? { text: q.text, options: q.options } : null,
       counts: { players: pl.length, entered: pl.filter(p => p.entered).length, eligible: elig.length, answered: elig.filter(p => ans[p.id]).length },
       result: null, ranking: null, finalReveal: s.finalReveal || 0,
@@ -157,11 +162,12 @@ window.Store = (function () {
       .map(([id, p]) => ({ id, name: p.name, entered: !!p.entered, eligible: eligible(p), answered: !!ans[id], ...totalsOf(id) }));
     return {
       players: pl,
-      questions: Q.main.map((q, i) => ({ index: i, text: q.text })),
+      questions: mainQs().map((q, i) => ({ index: i, text: q.text })),
+      pool: { size: POOL.length, moshimo: POOL.filter(q => q.moshimo).length, slots: SLOTS.map(n => n + 1), perGame: PER_GAME, used: Object.keys((data.config && data.config.used) || {}).length },
       practice: { text: Q.practice.text },
       ranking: ranking().slice(0, 10),
       adminKeySet: !!(data.config && data.config.adminKey),
-      lastQuestionDone: s.stage === 'main' && s.qIndex >= Q.main.length - 1 && s.phase === 'result',
+      lastQuestionDone: s.stage === 'main' && s.qIndex >= mainQs().length - 1 && s.phase === 'result',
     };
   }
 
@@ -210,6 +216,44 @@ window.Store = (function () {
     const k = data.config && data.config.adminKey;
     return !!k && String(key) === String(k);
   }
+  // 問題の抽選。前の回までに出た問題（config/used）を避け、足りなければその種類だけ全部から選び直す
+  //   moshimoSlots（何問目か、1から数える）には moshimo: true の問題を、それ以外の回には普通の問題を出す
+  const isMoshimo = i => !!POOL[i].moshimo;
+  const SLOTS = (window.QUESTIONS.moshimoSlots || []).map(n => n - 1).filter(n => n >= 0 && n < PER_GAME);
+  const slotIsMoshimo = n => SLOTS.includes(n) && POOL.some(q => q.moshimo);
+  function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+  function drawOrder() {
+    const used = Object.assign({}, (data.config && data.config.used) || {});
+    const need = { m: 0, n: 0 };
+    for (let n = 0; n < PER_GAME; n++) need[slotIsMoshimo(n) ? 'm' : 'n']++;
+    const take = {};
+    for (const k of ['m', 'n']) {
+      const all = POOL.map((_, i) => i).filter(i => isMoshimo(i) === (k === 'm'));
+      let cand = all.filter(i => !used[i]);
+      if (cand.length < need[k]) { all.forEach(i => { delete used[i]; }); cand = all.slice(); }
+      take[k] = shuffle(cand).slice(0, need[k]);
+    }
+    const order = [];
+    for (let n = 0; n < PER_GAME; n++) { const i = take[slotIsMoshimo(n) ? 'm' : 'n'].shift(); if (i !== undefined) order.push(i); }
+    order.forEach(i => { used[i] = true; });
+    return { order, used };
+  }
+  // 問題チェンジ用：今の問題と同じ種類で、まだ出ていない問題を1つ選ぶ（なければ今回出していない問題から）
+  function drawReplacement(current) {
+    const used = (data.config && data.config.used) || {};
+    const order = st().order || [];
+    const same = POOL.map((_, i) => i).filter(i => isMoshimo(i) === isMoshimo(current) && !order.includes(i));
+    const fresh = same.filter(i => !used[i]);
+    const cand = fresh.length ? fresh : same;
+    return cand.length ? cand[Math.floor(Math.random() * cand.length)] : null;
+  }
+  async function ensureOrder() {
+    if ((st().order || []).length) return;
+    const d = drawOrder();
+    await ref('config/used').set(d.used);
+    await ref('state/order').set(d.order);
+  }
+
   const A = {
     async setAdminKey(key) {
       if (data.config && data.config.adminKey) throw new Error('管理キーは設定済みです');
@@ -222,7 +266,7 @@ window.Store = (function () {
       const setState = patch => ref('state').update(patch);
       const needQ = () => { if (!currentQuestion()) throw new Error('表示中の問題がありません'); };
       switch (action) {
-        case 'start_practice': return setState({ stage: 'practice', qIndex: -1, phase: 'open', finalReveal: 0 });
+        case 'start_practice': await ensureOrder(); return setState({ stage: 'practice', qIndex: -1, phase: 'open', finalReveal: 0 });
         case 'open': needQ(); return setState({ phase: 'open' });
         case 'close': {
           needQ();
@@ -238,16 +282,33 @@ window.Store = (function () {
           return setState({ phase: 'result' });
         }
         case 'reopen': needQ(); await ref('results/' + qKey()).remove(); return setState({ phase: 'open' });
-        case 'to_main': return setState({ stage: 'main', qIndex: -1, phase: 'idle', finalReveal: 0 });
+        case 'to_main': await ensureOrder(); return setState({ stage: 'main', qIndex: -1, phase: 'idle', finalReveal: 0 });
         case 'next': {
+          await ensureOrder();
           const nextIdx = s.stage === 'practice' ? 0 : s.qIndex + 1;
-          if (nextIdx >= Q.main.length) throw new Error('最後の問題です');
+          if (nextIdx >= mainQs().length) throw new Error('最後の問題です');
           return setState({ stage: 'main', qIndex: nextIdx, phase: 'idle' });
         }
         case 'goto': {
+          await ensureOrder();
           const idx = Number(body.qIndex);
-          if (!Number.isInteger(idx) || idx < -1 || idx >= Q.main.length) throw new Error('問題番号が不正です');
+          if (!Number.isInteger(idx) || idx < -1 || idx >= mainQs().length) throw new Error('問題番号が不正です');
           return setState({ stage: 'main', qIndex: idx, phase: 'idle', finalReveal: 0 });
+        }
+        case 'change': {
+          needQ();
+          if (s.stage !== 'main' || s.qIndex < 0) throw new Error('本番の問題を表示中のときだけ変えられます');
+          if (!['idle', 'open'].includes(s.phase)) throw new Error('締め切った問題は変えられません');
+          const cur = (s.order || [])[s.qIndex];
+          const rep = drawReplacement(cur);
+          if (rep === null) throw new Error('入れ替えられる問題がありません');
+          const upd = {};
+          upd['state/order/' + s.qIndex] = rep;
+          upd['state/phase'] = 'idle';
+          upd['config/used/' + rep] = true;
+          upd['answers/' + s.qIndex] = null;
+          upd['results/' + s.qIndex] = null;
+          return ref('/').update(upd);
         }
         case 'final': return setState({ stage: 'main', phase: 'final', finalReveal: 0 });
         case 'final_next':
@@ -262,7 +323,9 @@ window.Store = (function () {
         }
         case 'reset': {
           const key = data.config && data.config.adminKey;
-          return ref('/').set({ config: key ? { adminKey: key } : null, state: { stage: 'practice', phase: 'idle', qIndex: -1, finalReveal: 0 } });
+          // 管理キーと「出た問題」の記録は残す。次のゲームは新しく抽選する
+          const used = data.config && data.config.used;
+          return ref('/').set({ config: key || used ? { adminKey: key || null, used: used || null } : null, state: { stage: 'practice', phase: 'idle', qIndex: -1, finalReveal: 0 } });
         }
         default: throw new Error('unknown action: ' + action);
       }

@@ -199,7 +199,7 @@
     else if (pub.phase === 'result') screen = 'result';
     else screen = 'wait_q';
 
-    const key = [screen, pub.stage, pub.qIndex, pub.finalReveal, me && me.entered, me && me.totals.total, me && me.final && me.final.rank].join('|');
+    const key = [screen, pub.stage, pub.qIndex, pub.finalReveal, me && me.entered, me && me.totals.total, me && me.final && me.final.rank, pub.question && pub.question.text].join('|');
     if (key === lastKey) return;
     lastKey = key;
     if (screen !== 'question') editing = false;

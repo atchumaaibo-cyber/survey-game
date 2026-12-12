@@ -181,6 +181,18 @@ function makeClient(db, uid, role) {
   assert.strictEqual(admin.view.admin.ranking[0].rank, 1);
   assert.strictEqual(admin.view.admin.players.length, 7);
 
+  // ---------- 問題の抽選: 1ゲーム perGame 問、全リセット後は前の回と重ならない
+  const pool = admin.S.questions.pool, per = admin.view.admin.pool.perGame;
+  const game1 = admin.view.admin.questions.map(q => q.text);
+  assert.strictEqual(game1.length, per);
+  assert.strictEqual(new Set(game1).size, per);
+  assert.ok(game1.every(t => pool.some(q => q.text === t)));
+  assert.strictEqual(screen.view.public.totalQuestions, per);
+  // 第3・9・10問は「もしも」、ほかは普通の問題
+  const isM = t => !!pool.find(q => q.text === t).moshimo;
+  const checkSlots = qs => qs.forEach((t, n) => assert.strictEqual(isM(t), [2, 8, 9].includes(n), `第${n + 1}問の種類`));
+  checkSlots(game1);
+
   // ---------- kick / reset
   await A('kick', { pid: 'p5' });
   assert.strictEqual(admin.view.admin.players.length, 6);
@@ -189,5 +201,33 @@ function makeClient(db, uid, role) {
   assert.strictEqual(admin.view.admin.adminKeySet, true);   // キーは残る
   assert.strictEqual(screen.view.public.stage, 'practice');
   assert.strictEqual(P[0].view.me, null);                   // 参加画面に戻る
+  assert.strictEqual(admin.view.admin.questions.length, 0);   // 次のゲームはまだ抽選前
+  await A('start_practice');
+  const game2 = admin.view.admin.questions.map(q => q.text);
+  assert.strictEqual(game2.length, per);
+  assert.ok(game2.every(t => !game1.includes(t)), '2回目は1回目と違う問題');
+  // 山が尽きるまで回しても、毎回 perGame 問そろう
+  for (let g = 0; g < Math.ceil(pool.length / per) + 1; g++) {
+    await A('reset'); await A('to_main');
+    assert.strictEqual(admin.view.admin.questions.length, per);
+    checkSlots(admin.view.admin.questions.map(q => q.text));
+  }
+  // ---------- 問題チェンジ: 同じ種類の、今回まだ出していない問題に変わる。受付中なら回答は消えて受付前に戻る
+  for (const qi of [0, 2]) {
+    await A('goto', { qIndex: qi });
+    const before = admin.view.admin.questions.map(q => q.text);
+    await A('open');
+    await A('change');
+    const after = admin.view.admin.questions.map(q => q.text);
+    assert.notStrictEqual(after[qi], before[qi]);
+    assert.strictEqual(isM(after[qi]), isM(before[qi]));
+    assert.ok(!before.includes(after[qi]));
+    assert.strictEqual(new Set(after).size, per);
+    assert.strictEqual(screen.view.public.phase, 'idle');
+    assert.strictEqual(screen.view.public.question.text, after[qi]);
+  }
+  await A('open'); await A('close');
+  await assert.rejects(() => A('change'));   // 締め切ったあとは変えられない
+  console.log('draw OK');
   console.log('ALL TESTS PASSED');
 })().catch(e => { console.error('FAILED:', e); process.exit(1); });

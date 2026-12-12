@@ -149,7 +149,7 @@
     document.getElementById('miniQr').classList.toggle('hidden', !showMini);
     $topR.textContent = pub.stage === 'main' && pub.qIndex >= 0 && pub.phase !== 'final' ? `${pub.qIndex + 1} / ${pub.totalQuestions}` : '';
 
-    const key = [screen, pub.stage, pub.qIndex, screen === 'final' ? pub.finalReveal : ''].join('|');
+    const key = [screen, pub.stage, pub.qIndex, screen === 'final' ? pub.finalReveal : '', pub.question && pub.question.text].join('|');
     if (key === lastKey) return;
     lastKey = key;
     R[screen]();

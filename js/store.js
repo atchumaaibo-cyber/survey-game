@@ -163,7 +163,7 @@ window.Store = (function () {
     return {
       players: pl,
       questions: mainQs().map((q, i) => ({ index: i, text: q.text })),
-      pool: { size: POOL.length, perGame: PER_GAME, used: Object.keys((data.config && data.config.used) || {}).length },
+      pool: { size: POOL.length, moshimo: POOL.filter(q => q.moshimo).length, slots: SLOTS.map(n => n + 1), perGame: PER_GAME, used: Object.keys((data.config && data.config.used) || {}).length },
       practice: { text: Q.practice.text },
       ranking: ranking().slice(0, 10),
       adminKeySet: !!(data.config && data.config.adminKey),
@@ -216,17 +216,36 @@ window.Store = (function () {
     const k = data.config && data.config.adminKey;
     return !!k && String(key) === String(k);
   }
-  // 問題の抽選。前の回までに出た問題（config/used）を避け、足りなければ全部から選び直す
+  // 問題の抽選。前の回までに出た問題（config/used）を避け、足りなければその種類だけ全部から選び直す
+  //   moshimoSlots（何問目か、1から数える）には moshimo: true の問題を、それ以外の回には普通の問題を出す
+  const isMoshimo = i => !!POOL[i].moshimo;
+  const SLOTS = (window.QUESTIONS.moshimoSlots || []).map(n => n - 1).filter(n => n >= 0 && n < PER_GAME);
+  const slotIsMoshimo = n => SLOTS.includes(n) && POOL.some(q => q.moshimo);
+  function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
   function drawOrder() {
+    const used = Object.assign({}, (data.config && data.config.used) || {});
+    const need = { m: 0, n: 0 };
+    for (let n = 0; n < PER_GAME; n++) need[slotIsMoshimo(n) ? 'm' : 'n']++;
+    const take = {};
+    for (const k of ['m', 'n']) {
+      const all = POOL.map((_, i) => i).filter(i => isMoshimo(i) === (k === 'm'));
+      let cand = all.filter(i => !used[i]);
+      if (cand.length < need[k]) { all.forEach(i => { delete used[i]; }); cand = all.slice(); }
+      take[k] = shuffle(cand).slice(0, need[k]);
+    }
+    const order = [];
+    for (let n = 0; n < PER_GAME; n++) { const i = take[slotIsMoshimo(n) ? 'm' : 'n'].shift(); if (i !== undefined) order.push(i); }
+    order.forEach(i => { used[i] = true; });
+    return { order, used };
+  }
+  // 問題チェンジ用：今の問題と同じ種類で、まだ出ていない問題を1つ選ぶ（なければ今回出していない問題から）
+  function drawReplacement(current) {
     const used = (data.config && data.config.used) || {};
-    let cand = POOL.map((_, i) => i).filter(i => !used[i]);
-    let reset = false;
-    if (cand.length < PER_GAME) { cand = POOL.map((_, i) => i); reset = true; }
-    for (let i = cand.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [cand[i], cand[j]] = [cand[j], cand[i]]; }
-    const order = cand.slice(0, PER_GAME);
-    const nextUsed = reset ? {} : Object.assign({}, used);
-    order.forEach(i => { nextUsed[i] = true; });
-    return { order, used: nextUsed };
+    const order = st().order || [];
+    const same = POOL.map((_, i) => i).filter(i => isMoshimo(i) === isMoshimo(current) && !order.includes(i));
+    const fresh = same.filter(i => !used[i]);
+    const cand = fresh.length ? fresh : same;
+    return cand.length ? cand[Math.floor(Math.random() * cand.length)] : null;
   }
   async function ensureOrder() {
     if ((st().order || []).length) return;
@@ -275,6 +294,21 @@ window.Store = (function () {
           const idx = Number(body.qIndex);
           if (!Number.isInteger(idx) || idx < -1 || idx >= mainQs().length) throw new Error('問題番号が不正です');
           return setState({ stage: 'main', qIndex: idx, phase: 'idle', finalReveal: 0 });
+        }
+        case 'change': {
+          needQ();
+          if (s.stage !== 'main' || s.qIndex < 0) throw new Error('本番の問題を表示中のときだけ変えられます');
+          if (!['idle', 'open'].includes(s.phase)) throw new Error('締め切った問題は変えられません');
+          const cur = (s.order || [])[s.qIndex];
+          const rep = drawReplacement(cur);
+          if (rep === null) throw new Error('入れ替えられる問題がありません');
+          const upd = {};
+          upd['state/order/' + s.qIndex] = rep;
+          upd['state/phase'] = 'idle';
+          upd['config/used/' + rep] = true;
+          upd['answers/' + s.qIndex] = null;
+          upd['results/' + s.qIndex] = null;
+          return ref('/').update(upd);
         }
         case 'final': return setState({ stage: 'main', phase: 'final', finalReveal: 0 });
         case 'final_next':

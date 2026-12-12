@@ -223,6 +223,7 @@
       if (pub.phase === 'idle') B('回答受付開始', 'open', 'green');
       if (pub.phase === 'open') B('回答締切', 'close', 'gray');
       if (pub.phase === 'closed') B('結果発表（グラフ）', 'reveal');
+      if (pub.phase === 'idle' || pub.phase === 'open') B('🔄 問題チェンジ（別の問題にする）', 'change', 'sub');
       if (pub.phase === 'result') { if (!last) B(`次の問題へ（第${pub.qIndex+2}問）`, 'next', 'blue'); else B('最終ランキング表示へ', 'final', 'purple'); }
       if (!(last && pub.phase === 'result')) B('最終ランキング表示へ（残りの問題をスキップ）', 'final', 'sub');
     }
@@ -230,6 +231,7 @@
     $('btns').querySelectorAll('button').forEach(el => el.onclick = () => {
       const a = el.dataset.a; if (a === 'noop') return;
       if (a === 'reset') return;
+      if (a === 'change' && !confirm(pub.phase === 'open' ? 'この問題を別の問題に変えますか？ ここまでの回答は消えます。' : 'この問題を別の問題に変えますか？')) return;
       act(a, el.dataset.b ? JSON.parse(el.dataset.b) : {});
     });
 
@@ -250,7 +252,7 @@
       sel.dataset.sig = sig;
       sel.innerHTML = `<option value="-1">本番参加受付（第1問の前）</option>` + ad.questions.map(q => `<option value="${q.index}">第${q.index+1}問 ${esc(q.text)}</option>`).join('');
     }
-    $('poolInfo').textContent = `問題は全${ad.pool.size}問から毎回${ad.pool.perGame}問をランダムに出します（出題済み ${ad.pool.used}問は次から避けます）。` +
+    $('poolInfo').textContent = `問題は全${ad.pool.size}問から毎回${ad.pool.perGame}問をランダムに出します。` + (ad.pool.moshimo && ad.pool.slots.length ? `第${ad.pool.slots.join('・')}問は「もしも」の${ad.pool.moshimo}問から出ます。` : '') + `出題済みの${ad.pool.used}問は次から避けます。` +
       (ad.questions.length ? '' : '今回の問題は、練習問題の受付開始か本番へ進んだときに決まります。') + '全リセットすると、次のゲームは新しく選び直します。';
   }
 
